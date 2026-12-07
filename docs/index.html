@@ -1,0 +1,326 @@
+mkdir -p scripts .github/workflows data/db data/api
+
+cat << 'EOF' > requirements.txt
+pandas
+requests
+EOF
+
+cat << 'EOF' > scripts/01_ingest_history.py
+import os
+import io
+import sqlite3
+import hashlib
+import pandas as pd
+import requests
+
+os.makedirs("data/db", exist_ok=True)
+DB_PATH = "data/db/football_master.db"
+
+MAIN_LEAGUES = {
+    "E0": ("Premier League", "Inglaterra"),
+    "SP1": ("LaLiga", "España"),
+    "I1": ("Serie A", "Italia"),
+    "D1": ("Bundesliga", "Alemania"),
+    "F1": ("Ligue 1", "Francia"),
+    "N1": ("Eredivisie", "Países Bajos"),
+    "B1": ("Pro League", "Bélgica"),
+    "SC0": ("Premiership", "Escocia"),
+    "P1": ("Primeira Liga", "Portugal"),
+    "T1": ("Süper Lig", "Turquía"),
+    "G1": ("Super League", "Grecia")
+}
+
+SEASONS = ["2122", "2223", "2324", "2425", "2526", "2627"]
+
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS matches (
+            match_id TEXT PRIMARY KEY,
+            league_id TEXT,
+            season TEXT,
+            match_date TEXT,
+            status TEXT DEFAULT 'FINISHED',
+            home_team TEXT,
+            away_team TEXT,
+            fthg INTEGER, ftag INTEGER,
+            hthg INTEGER, htag INTEGER,
+            hs INTEGER, `as` INTEGER,
+            hst INTEGER, ast INTEGER,
+            hc INTEGER, ac INTEGER,
+            hy INTEGER, ay INTEGER,
+            hr INTEGER, ar INTEGER,
+            odds_h REAL, odds_d REAL, odds_a REAL,
+            odds_over25 REAL
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_date ON matches(match_date)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_teams ON matches(home_team, away_team)")
+    conn.commit()
+    return conn
+
+def generate_match_id(date_str, home, away):
+    raw = f"{date_str}_{home.strip().lower()}_{away.strip().lower()}"
+    return hashlib.md5(raw.encode()).hexdigest()
+
+def ingest_main_leagues(conn):
+    for code, (name, country) in MAIN_LEAGUES.items():
+        for season in SEASONS:
+            url = f"https://www.football-data.co.uk/mmz4281/{season}/{code}.csv"
+            try:
+                res = requests.get(url, timeout=15)
+                if res.status_code != 200:
+                    continue
+                df = pd.read_csv(io.StringIO(res.text), on_bad_lines="skip")
+                df = df.dropna(subset=["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG"])
+                rows = []
+                for _, r in df.iterrows():
+                    m_date = pd.to_datetime(r["Date"], dayfirst=True, errors="coerce")
+                    if pd.isna(m_date):
+                        continue
+                    date_str = m_date.strftime("%Y-%m-%d")
+                    m_id = generate_match_id(date_str, str(r["HomeTeam"]), str(r["AwayTeam"]))
+                    rows.append((
+                        m_id, code, season, date_str, "FINISHED",
+                        str(r["HomeTeam"]).strip(), str(r["AwayTeam"]).strip(),
+                        int(r["FTHG"]), int(r["FTAG"]),
+                        int(r["HTHG"]) if pd.notna(r.get("HTHG")) else None,
+                        int(r["HTAG"]) if pd.notna(r.get("HTAG")) else None,
+                        int(r["HS"]) if pd.notna(r.get("HS")) else None,
+                        int(r["AS"]) if pd.notna(r.get("AS")) else None,
+                        int(r["HST"]) if pd.notna(r.get("HST")) else None,
+                        int(r["AST"]) if pd.notna(r.get("AST")) else None,
+                        int(r["HC"]) if pd.notna(r.get("HC")) else None,
+                        int(r["AC"]) if pd.notna(r.get("AC")) else None,
+                        int(r["HY"]) if pd.notna(r.get("HY")) else None,
+                        int(r["AY"]) if pd.notna(r.get("AY")) else None,
+                        int(r["HR"]) if pd.notna(r.get("HR")) else None,
+                        int(r["AR"]) if pd.notna(r.get("AR")) else None,
+                        float(r["AvgH"]) if pd.notna(r.get("AvgH")) else None,
+                        float(r["AvgD"]) if pd.notna(r.get("AvgD")) else None,
+                        float(r["AvgA"]) if pd.notna(r.get("AvgA")) else None,
+                        float(r["Avg>2.5"]) if pd.notna(r.get("Avg>2.5")) else None
+                    ))
+                conn.executemany("""
+                    INSERT OR REPLACE INTO matches VALUES
+                    (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """, rows)
+                conn.commit()
+                print(f"[OK] {name} ({season}): {len(rows)} partidos.")
+            except Exception as e:
+                print(f"[SKIP] {code} {season}: {e}")
+
+if __name__ == "__main__":
+    connection = init_db()
+    ingest_main_leagues(connection)
+    connection.close()
+EOF
+
+cat << 'EOF' > scripts/02_daily_update.py
+import os
+import io
+import json
+import sqlite3
+import hashlib
+from datetime import datetime, timedelta
+import pandas as pd
+import requests
+
+os.makedirs("data/db", exist_ok=True)
+os.makedirs("data/api", exist_ok=True)
+DB_PATH = "data/db/football_master.db"
+
+EXTRA_LEAGUES = {
+    "DNK": "https://www.football-data.co.uk/new/DNK.csv",
+    "SWZ": "https://www.football-data.co.uk/new/SWZ.csv",
+    "AUT": "https://www.football-data.co.uk/new/AUT.csv",
+    "NOR": "https://www.football-data.co.uk/new/NOR.csv",
+    "SWE": "https://www.football-data.co.uk/new/SWE.csv"
+}
+
+ESPN_LEAGUES = {
+    "eng.1": "Premier League",
+    "esp.1": "LaLiga",
+    "ita.1": "Serie A",
+    "ger.1": "Bundesliga",
+    "fra.1": "Ligue 1",
+    "ned.1": "Eredivisie",
+    "bel.1": "Pro League (Bélgica)",
+    "den.1": "Superliga (Dinamarca)",
+    "sco.1": "Premiership (Escocia)",
+    "sui.1": "Super League (Suiza)",
+    "por.1": "Primeira Liga",
+    "tur.1": "Süper Lig",
+    "aut.1": "Bundesliga (Austria)"
+}
+
+def init_extra_tables(conn):
+    cur = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS elo_ratings (
+            team_name TEXT PRIMARY KEY,
+            country TEXT,
+            elo REAL,
+            updated_at TEXT
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS upcoming_matches (
+            event_id TEXT PRIMARY KEY,
+            league_slug TEXT,
+            league_name TEXT,
+            match_date TEXT,
+            home_team TEXT,
+            away_team TEXT,
+            status TEXT
+        )
+    """)
+    conn.commit()
+
+def update_extra_leagues(conn):
+    for code, url in EXTRA_LEAGUES.items():
+        try:
+            res = requests.get(url, timeout=15)
+            if res.status_code != 200:
+                continue
+            df = pd.read_csv(io.StringIO(res.text), on_bad_lines="skip")
+            df = df.dropna(subset=["Date", "Home", "Away", "HG", "AG"])
+            rows = []
+            for _, r in df.tail(1500).iterrows():
+                m_date = pd.to_datetime(r["Date"], dayfirst=True, errors="coerce")
+                if pd.isna(m_date):
+                    continue
+                date_str = m_date.strftime("%Y-%m-%d")
+                raw_id = f"{date_str}_{str(r['Home']).strip().lower()}_{str(r['Away']).strip().lower()}"
+                m_id = hashlib.md5(raw_id.encode()).hexdigest()
+                rows.append((
+                    m_id, code, str(r.get("Season", "")), date_str, "FINISHED",
+                    str(r["Home"]).strip(), str(r["Away"]).strip(),
+                    int(r["HG"]), int(r["AG"]),
+                    None, None, None, None, None, None, None, None, None, None, None, None,
+                    float(r["AvgH"]) if pd.notna(r.get("AvgH")) else None,
+                    float(r["AvgD"]) if pd.notna(r.get("AvgD")) else None,
+                    float(r["AvgA"]) if pd.notna(r.get("AvgA")) else None,
+                    None
+                ))
+            conn.executemany("""
+                INSERT OR REPLACE INTO matches VALUES
+                (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, rows)
+            conn.commit()
+            print(f"[OK] Liga extra {code}: {len(rows)} partidos.")
+        except Exception as e:
+            print(f"[ERROR] Liga extra {code}: {e}")
+
+def update_club_elo(conn):
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    url = f"http://api.clubelo.com/{today}"
+    try:
+        res = requests.get(url, timeout=15)
+        df = pd.read_csv(io.StringIO(res.text))
+        rows = [
+            (str(r["Club"]).strip(), str(r["Country"]).strip(), float(r["Elo"]), today)
+            for _, r in df.iterrows() if pd.notna(r.get("Elo"))
+        ]
+        conn.executemany("INSERT OR REPLACE INTO elo_ratings VALUES (?,?,?,?)", rows)
+        conn.commit()
+        print(f"[OK] ClubElo actualizado: {len(rows)} clubes.")
+    except Exception as e:
+        print(f"[ERROR] ClubElo: {e}")
+
+def fetch_upcoming_matches(conn):
+    today = datetime.utcnow()
+    end_date = today + timedelta(days=3)
+    date_range = f"{today.strftime('%Y%m%d')}-{end_date.strftime('%Y%m%d')}"
+    upcoming_list = []
+
+    for slug, league_name in ESPN_LEAGUES.items():
+        url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={date_range}"
+        try:
+            res = requests.get(url, timeout=10).json()
+            for ev in res.get("events", []):
+                comp = ev["competitions"][0]
+                home = next(c["team"]["displayName"] for c in comp["competitors"] if c["homeAway"] == "home")
+                away = next(c["team"]["displayName"] for c in comp["competitors"] if c["homeAway"] == "away")
+                upcoming_list.append({
+                    "event_id": ev["id"],
+                    "league_slug": slug,
+                    "league_name": league_name,
+                    "match_date": ev["date"],
+                    "home_team": home,
+                    "away_team": away,
+                    "status": ev["status"]["type"]["name"]
+                })
+        except Exception as e:
+            print(f"[SKIP] ESPN {slug}: {e}")
+
+    if upcoming_list:
+        conn.execute("DELETE FROM upcoming_matches")
+        conn.executemany(
+            "INSERT OR REPLACE INTO upcoming_matches VALUES (?,?,?,?,?,?,?)",
+            [(m["event_id"], m["league_slug"], m["league_name"], m["match_date"], m["home_team"], m["away_team"], m["status"]) for m in upcoming_list]
+        )
+        conn.commit()
+
+    with open("data/api/matches_today.json", "w", encoding="utf-8") as f:
+        json.dump({
+            "updated_at": datetime.utcnow().isoformat() + "Z",
+            "total_matches": len(upcoming_list),
+            "matches": upcoming_list
+        }, f, ensure_ascii=False, indent=2)
+    print(f"[OK] Exportados {len(upcoming_list)} próximos partidos.")
+
+if __name__ == "__main__":
+    conn = sqlite3.connect(DB_PATH)
+    init_extra_tables(conn)
+    update_extra_leagues(conn)
+    update_club_elo(conn)
+    fetch_upcoming_matches(conn)
+    conn.close()
+EOF
+
+cat << 'EOF' > .github/workflows/daily_etl.yml
+name: Actualización Diaria Fútbol Europeo
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-database:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Ejecutar Ingesta Histórica
+        run: python scripts/01_ingest_history.py
+
+      - name: Ejecutar Actualización Diaria
+        run: python scripts/02_daily_update.py
+
+      - name: Guardar cambios en la base de datos
+        run: |
+          git config --local user.email "bot@bet365-stats.local"
+          git config --local user.name "Agente 1 - Data Bot"
+          git add data/
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Actualización automática diaria de datos" && git push)
+EOF
+
+git add .
+git commit -m "Instalación automática Agente 1 - Base de datos y ETL diario"
+git push
+  
