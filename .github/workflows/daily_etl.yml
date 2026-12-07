@@ -1,1 +1,37 @@
 
+name: Actualización Diaria Fútbol Europeo
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-database:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+      - name: Agente 1 - Ingesta Histórica
+        run: python scripts/01_ingest_history.py
+      - name: Agente 1 - Actualización Diaria
+        run: python scripts/02_daily_update.py
+      - name: Agente 2 - Motor Cuantitativo y Picks
+        run: python scripts/03_quant_engine.py
+      - name: Agente 5 - Auditoría QA
+        run: python scripts/04_qa_validator.py
+      - name: Guardar cambios y publicar
+        run: |
+          git config --local user.email "bot@bet365-stats.local"
+          git config --local user.name "Equipo Agentes Fútbol"
+          git add data/ docs/data/
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Actualización automática diaria" && git push)
