@@ -1,4 +1,3 @@
-
 name: Actualización Diaria Fútbol Europeo
 
 on:
@@ -15,20 +14,39 @@ jobs:
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
+
+      - name: Ubicar carpeta raíz del proyecto
+        run: |
+          if [ -d "Bet365/scripts" ]; then
+            cd Bet365
+            cp -r . .. 2>/dev/null || true
+          fi
+          ls -la scripts/ || true
+
       - name: Configurar Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
       - name: Instalar dependencias
-        run: pip install -r requirements.txt
+        run: |
+          if [ ! -f requirements.txt ]; then
+            printf "pandas\nrequests\nnumpy\nscipy\n" > requirements.txt
+          fi
+          pip install -r requirements.txt
+
       - name: Agente 1 - Ingesta Histórica
         run: python scripts/01_ingest_history.py
+
       - name: Agente 1 - Actualización Diaria
         run: python scripts/02_daily_update.py
+
       - name: Agente 2 - Motor Cuantitativo y Picks
         run: python scripts/03_quant_engine.py
+
       - name: Agente 5 - Auditoría QA
         run: python scripts/04_qa_validator.py
+
       - name: Guardar cambios y publicar
         run: |
           git config --local user.email "bot@bet365-stats.local"
