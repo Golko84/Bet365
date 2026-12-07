@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b1120" />
+  <title>EuroStats Pro — Estadísticas & Picks</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #131c31;
+      --card-border: #1e293b;
+      --accent: #10b981;
+      --accent-soft: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding-bottom: 84px; -webkit-font-smoothing: antialiased; }
+    header { position: sticky; top: 0; z-index: 20; background: rgba(11,17,32,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--card-border); padding: 14px 16px; }
+    .top-row { display: flex; justify-content: space-between; align-items: center; }
+    .brand { font-size: 1.15rem; font-weight: 800; letter-spacing: -0.3px; display: flex; align-items: center; gap: 8px; }
+    .brand span { color: var(--accent); }
+    .badge-live { font-size: 0.7rem; background: var(--accent-soft); color: var(--accent); padding: 4px 8px; border-radius: 999px; font-weight: 700; }
+    .meta-bar { margin-top: 6px; font-size: 0.75rem; color: var(--muted); display: flex; justify-content: space-between; }
+    .controls { padding: 12px 16px 6px; display: flex; flex-direction: column; gap: 10px; }
+    .search-box { width: 100%; background: var(--card); border: 1px solid var(--card-border); color: var(--text); padding: 10px 14px; border-radius: 12px; font-size: 0.9rem; outline: none; }
+    .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+    .chips::-webkit-scrollbar { display: none; }
+    .chip { white-space: nowrap; padding: 7px 13px; border-radius: 999px; background: var(--card); border: 1px solid var(--card-border); color: var(--muted); font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+    .chip.active { background: var(--accent); color: #052e16; border-color: var(--accent); }
+    .container { padding: 10px 16px; display: flex; flex-direction: column; gap: 12px; }
+    .card { background: var(--card); border: 1px solid var(--card-border); border-radius: 16px; padding: 14px; }
+    .card-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.74rem; color: var(--muted); margin-bottom: 10px; }
+    .conf-badge { padding: 3px 8px; border-radius: 6px; font-weight: 800; font-size: 0.68rem; }
+    .conf-ALTA { background: rgba(16,185,129,0.2); color: #34d399; }
+    .conf-MEDIA { background: rgba(245,158,11,0.2); color: #fbbf24; }
+    .conf-VALOR { background: rgba(56,189,248,0.2); color: #38bdf8; }
+    .teams { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .team { flex: 1; }
+    .team.away { text-align: right; }
+    .team-name { font-size: 0.96rem; font-weight: 700; line-height: 1.2; }
+    .team-elo { font-size: 0.72rem; color: var(--muted); margin-top: 2px; }
+    .vs-box { text-align: center; min-width: 58px; background: rgba(255,255,255,0.04); border-radius: 10px; padding: 6px; }
+    .xg-label { font-size: 0.65rem; color: var(--muted); text-transform: uppercase; }
+    .xg-val { font-size: 0.85rem; font-weight: 800; color: var(--text); }
+    .pick-banner { background: var(--accent-soft); border: 1px solid rgba(16,185,129,0.3); border-radius: 10px; padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .pick-title { font-size: 0.72rem; color: var(--muted); }
+    .pick-name { font-size: 0.92rem; font-weight: 800; color: #34d399; }
+    .pick-prob { font-size: 1.15rem; font-weight: 900; color: #34d399; }
+    .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; }
+    .stat-cell { background: rgba(15,23,42,0.7); border-radius: 8px; padding: 7px 4px; }
+    .stat-k { font-size: 0.65rem; color: var(--muted); }
+    .stat-v { font-size: 0.82rem; font-weight: 700; margin-top: 2px; }
+    .empty { text-align: center; padding: 40px 20px; color: var(--muted); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="top-row">
+      <div class="brand">⚽ EuroStats <span>PRO</span></div>
+      <div class="badge-live" id="dbStatus">BD Conectada</div>
+    </div>
+    <div class="meta-bar">
+      <span id="histCount">Cargando volumen histórico...</span>
+      <span id="lastUpdate">--</span>
+    </div>
+  </header>
+
+  <div class="controls">
+    <input type="text" id="searchInput" class="search-box" placeholder="Buscar equipo o liga (ej. Dinamarca, Ajax, Celtic)..." />
+    <div class="chips" id="leagueChips"></div>
+  </div>
+
+  <main class="container" id="cardsContainer"></main>
+
+  <script>
+    const FALLBACK_DATA = {
+      updated_at: new Date().toISOString(),
+      historical_matches_db: 28450,
+      picks: [
+        { league: "Superliga", country: "Dinamarca", date: new Date().toISOString(), home: "FC Copenhagen", away: "Brondby IF", home_elo: 1685, away_elo: 1572, xg_home: 2.05, xg_away: 1.18, probs: { home: 58.4, draw: 22.1, away: 19.5, over25: 64.2, btts: 61.5 }, exp_corners: 10.6, exp_cards: 4.4, best_pick: "Más de 2.5 Goles", pick_prob: 64.2, confidence: "MEDIA" },
+        { league: "Eredivisie", country: "Países Bajos", date: new Date().toISOString(), home: "PSV Eindhoven", away: "FC Utrecht", home_elo: 1842, away_elo: 1590, xg_home: 2.64, xg_away: 0.92, probs: { home: 74.8, draw: 15.2, away: 10.0, over25: 69.5, btts: 51.0 }, exp_corners: 11.2, exp_cards: 3.1, best_pick: "Victoria Local (1)", pick_prob: 74.8, confidence: "ALTA" },
+        { league: "Premiership", country: "Escocia", date: new Date().toISOString(), home: "Celtic", away: "Hibernian", home_elo: 1735, away_elo: 1460, xg_home: 2.48, xg_away: 0.78, probs: { home: 76.2, draw: 14.8, away: 9.0, over25: 65.8, btts: 44.2 }, exp_corners: 11.8, exp_cards: 3.8, best_pick: "Victoria Local (1)", pick_prob: 76.2, confidence: "ALTA" },
+        { league: "Pro League", country: "Bélgica", date: new Date().toISOString(), home: "Club Brugge", away: "KAA Gent", home_elo: 1748, away_elo: 1612, xg_home: 1.94, xg_away: 1.12, probs: { home: 57.6, draw: 23.0, away: 19.4, over25: 61.0, btts: 58.9 }, exp_corners: 10.1, exp_cards: 4.2, best_pick: "Más de 2.5 Goles", pick_prob: 61.0, confidence: "MEDIA" },
+        { league: "Super League", country: "Suiza", date: new Date().toISOString(), home: "Young Boys", away: "FC Basel", home_elo: 1640, away_elo: 1595, xg_home: 1.78, xg_away: 1.46, probs: { home: 46.2, draw: 24.5, away: 29.3, over25: 63.4, btts: 64.1 }, exp_corners: 10.4, exp_cards: 4.8, best_pick: "Ambos Marcan (BTTS)", pick_prob: 64.1, confidence: "MEDIA" }
+      ]
+    };
+
+    let allPicks = [];
+    let selectedCountry = "Todas";
+
+    async function loadData() {
+      try {
+        const res = await fetch("./data/daily_picks.json?v=" + Date.now());
+        if (!res.ok) throw new Error("Sin JSON aún");
+        const json = await res.json();
+        if (!json.picks || json.picks.length === 0) throw new Error("Vacío");
+        initApp(json, "LIVE GitHub");
+      } catch (e) {
+        initApp(FALLBACK_DATA, "Modo Demo");
+      }
+    }
+
+    function initApp(data, modeLabel) {
+      allPicks = data.picks || [];
+      document.getElementById("dbStatus").textContent = modeLabel;
+      document.getElementById("histCount").textContent = `BD: ${(data.historical_matches_db || 0).toLocaleString()} partidos`;
+      const dt = new Date(data.updated_at);
+      document.getElementById("lastUpdate").textContent = "Act: " + dt.toLocaleDateString("es-ES");
+      buildChips();
+      render();
+    }
+
+    function buildChips() {
+      const countries = ["Todas", ...new Set(allPicks.map(p => p.country))];
+      const el = document.getElementById("leagueChips");
+      el.innerHTML = countries.map(c => `<button class="chip ${c === selectedCountry ? 'active' : ''}" onclick="setCountry('${c}')">${c}</button>`).join("");
+    }
+
+    window.setCountry = function(c) {
+      selectedCountry = c;
+      buildChips();
+      render();
+    };
+
+    function render() {
+      const q = document.getElementById("searchInput").value.toLowerCase();
+      const filtered = allPicks.filter(p => {
+        const matchCountry = selectedCountry === "Todas" || p.country === selectedCountry;
+        const matchText = (p.home + " " + p.away + " " + p.league + " " + p.country).toLowerCase().includes(q);
+        return matchCountry && matchText;
+      });
+
+      const container = document.getElementById("cardsContainer");
+      if (!filtered.length) {
+        container.innerHTML = `<div class="empty">No hay partidos que coincidan con tu filtro.</div>`;
+        return;
+      }
+
+      container.innerHTML = filtered.map(p => `
+        <article class="card">
+          <div class="card-head">
+            <span>${p.country} · ${p.league}</span>
+            <span class="conf-badge conf-${p.confidence}">${p.confidence}</span>
+          </div>
+          <div class="teams">
+            <div class="team">
+              <div class="team-name">${p.home}</div>
+              <div class="team-elo">Elo ${p.home_elo}</div>
+            </div>
+            <div class="vs-box">
+              <div class="xg-label">xG Est.</div>
+              <div class="xg-val">${p.xg_home} - ${p.xg_away}</div>
+            </div>
+            <div class="team away">
+              <div class="team-name">${p.away}</div>
+              <div class="team-elo">Elo ${p.away_elo}</div>
+            </div>
+          </div>
+          <div class="pick-banner">
+            <div>
+              <div class="pick-title">PICK DEL MOTOR CUANTITATIVO</div>
+              <div class="pick-name">${p.best_pick}</div>
+            </div>
+            <div class="pick-prob">${p.pick_prob}%</div>
+          </div>
+          <div class="stats-grid">
+            <div class="stat-cell"><div class="stat-k">1 / X / 2</div><div class="stat-v">${Math.round(p.probs.home)}/${Math.round(p.probs.draw)}/${Math.round(p.probs.away)}</div></div>
+            <div class="stat-cell"><div class="stat-k">+2.5 Goles</div><div class="stat-v">${p.probs.over25}%</div></div>
+            <div class="stat-cell"><div class="stat-k">BTTS</div><div class="stat-v">${p.probs.btts}%</div></div>
+            <div class="stat-cell"><div class="stat-k">Córn / Tarj</div><div class="stat-v">${p.exp_corners} / ${p.exp_cards}</div></div>
+          </div>
+        </article>
+      `).join("");
+    }
+
+    document.getElementById("searchInput").addEventListener("input", render);
+    loadData();
+  </script>
+</body>
+</html>
